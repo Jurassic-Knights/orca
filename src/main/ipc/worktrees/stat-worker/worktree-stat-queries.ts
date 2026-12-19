@@ -268,12 +268,10 @@ export class WorktreeStatQueries {
       }
     }
     if (query.type === 'directory') {
-      if (
-        this.missingCommonDirs.isBackedOff(dirname(query.path)) ||
-        this.missingDirs.isBackedOff(query.path)
-      ) {
+      const commonMissing = this.missingCommonDirs.isBackedOff(dirname(query.path))
+      if (commonMissing || this.missingDirs.isBackedOff(query.path)) {
         signal?.throwIfAborted()
-        return { type: query.type, exists: false }
+        return { type: query.type, exists: false, ...(commonMissing ? {} : { missing: true }) }
       }
       try {
         const v = await withBackgroundWorktreeFsSlot(
@@ -285,6 +283,7 @@ export class WorktreeStatQueries {
       } catch (error) {
         if (isMissingPathError(error)) {
           this.missingDirs.recordMissing(query.path)
+          return { type: query.type, exists: false, missing: true }
         }
         return { type: query.type, exists: false }
       }

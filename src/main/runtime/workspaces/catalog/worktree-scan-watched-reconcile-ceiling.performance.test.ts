@@ -57,7 +57,7 @@ let activeSubs: WorktreeBaseSubscription[] = []
 
 function makeGitRepoFixture(
   name: string,
-  options?: { reftable?: boolean }
+  options?: { reftable?: boolean; noLinkedWorktrees?: boolean }
 ): {
   repoDir: string
   commonDir: string
@@ -68,14 +68,16 @@ function makeGitRepoFixture(
   const repoDir = path.join(root, 'repo')
   const commonDir = path.join(repoDir, '.git')
   const worktreeDir = path.join(root, 'wt-1')
-  const linkedAdminDir = path.join(commonDir, 'worktrees', 'wt-1')
   mkdirSync(path.join(commonDir, 'refs', 'heads'), { recursive: true })
-  mkdirSync(linkedAdminDir, { recursive: true })
-  mkdirSync(worktreeDir, { recursive: true })
   writeFileSync(path.join(commonDir, 'HEAD'), 'ref: refs/heads/main\n')
   writeFileSync(path.join(commonDir, 'refs', 'heads', 'main'), `${'a'.repeat(40)}\n`)
-  writeFileSync(path.join(linkedAdminDir, 'gitdir'), `${path.join(worktreeDir, '.git')}\n`)
-  writeFileSync(path.join(linkedAdminDir, 'HEAD'), 'ref: refs/heads/main\n')
+  if (!options?.noLinkedWorktrees) {
+    const linkedAdminDir = path.join(commonDir, 'worktrees', 'wt-1')
+    mkdirSync(linkedAdminDir, { recursive: true })
+    mkdirSync(worktreeDir, { recursive: true })
+    writeFileSync(path.join(linkedAdminDir, 'gitdir'), `${path.join(worktreeDir, '.git')}\n`)
+    writeFileSync(path.join(linkedAdminDir, 'HEAD'), 'ref: refs/heads/main\n')
+  }
   if (options?.reftable) {
     mkdirSync(path.join(commonDir, 'reftable'), { recursive: true })
   }
@@ -289,6 +291,96 @@ describe('watched worktree reconcile ceiling performance contract', () => {
     )
     activeSubs.push(subE)
     expect(subE.isNativeLive?.()).toBe(false)
+  })
+
+  it('keeps isNativeLive for healthy repos with no linked worktrees and refreshes immediately on real worktree addition', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(2_000_000)
+
+    const { repoDir, commonDir, worktreeDir } = makeGitRepoFixture('no-linked', {
+      noLinkedWorktrees: true
+    })
+    const subHealthy = await startGitCommonWatch(
+      makeWatchTarget(commonDir, 'no-linked-repo'),
+      () => {},
+      60_000,
+      'linux',
+      alwaysVisible
+    )
+    activeSubs.push(subHealthy)
+    expect(subHealthy.isNativeLive?.()).toBe(true)
+
+    const store = minimalStore()
+    const repo = makeRepo('no-linked-repo', repoDir)
+    invalidateDetectedWorktreeScanCache(repo.id)
+    setWorktreeAdminWatchCoveragePredicate((repoId) =>
+      repoId === repo.id ? (subHealthy.isNativeLive?.() ?? false) : false
+    )
+    let scans = 0
+    listRepoWorktreesForDetectedScan.mockImplementation(async () => {
+      scans += 1
+      return [
+        {
+          path: repoDir,
+          head: 'a'.repeat(40),
+          branch: 'refs/heads/main',
+          isBare: false,
+          isMainWorktree: true
+        }
+      ]
+    })
+
+    await listDetectedGitWorktrees(store, repo)
+    expect(scans).toBe(1)
+
+    for (let minute = 1; minute <= 17; minute += 1) {
+      vi.setSystemTime(2_000_000 + minute * 60_000)
+      await listDetectedGitWorktrees(store, repo)
+    }
+    expect(scans).toBe(1)
+
+    // Adding a real linked worktree changes the admin fingerprint and rescans immediately.
+    const linkedAdminDir = path.join(commonDir, 'worktrees', 'wt-1')
+    mkdirSync(linkedAdminDir, { recursive: true })
+    mkdirSync(worktreeDir, { recursive: true })
+    writeFileSync(path.join(linkedAdminDir, 'gitdir'), `${path.join(worktreeDir, '.git')}\n`)
+    writeFileSync(path.join(linkedAdminDir, 'HEAD'), 'ref: refs/heads/main\n')
+    vi.setSystemTime(2_000_000 + 18 * 60_000)
+    await listDetectedGitWorktrees(store, repo)
+    expect(scans).toBe(2)
+
+    // Primary watch failure drops coverage even with no linked worktrees.
+    watcherCallbacks.get(commonDir)?.(new Error('primary watch failed'), [])
+    expect(subHealthy.isNativeLive?.()).toBe(false)
+
+    // Network volume and reftable repos with no linked worktrees still stay uncovered.
+    const { commonDir: commonNet } = makeGitRepoFixture('no-linked-net', {
+      noLinkedWorktrees: true
+    })
+    isOnNetworkVolume.mockResolvedValueOnce(true)
+    const subNet = await startGitCommonWatch(
+      makeWatchTarget(commonNet, 'no-linked-net'),
+      () => {},
+      60_000,
+      'linux',
+      alwaysVisible
+    )
+    activeSubs.push(subNet)
+    expect(subNet.isNativeLive?.()).toBe(false)
+
+    const { commonDir: commonReftable } = makeGitRepoFixture('no-linked-reftable', {
+      noLinkedWorktrees: true,
+      reftable: true
+    })
+    const subReftable = await startGitCommonWatch(
+      makeWatchTarget(commonReftable, 'no-linked-reftable'),
+      () => {},
+      60_000,
+      'linux',
+      alwaysVisible
+    )
+    activeSubs.push(subReftable)
+    expect(subReftable.isNativeLive?.()).toBe(false)
   })
 
   it('keeps watch-coverage lookup O(1) across N=10 and N=100 repos and cleans up on unindex', () => {

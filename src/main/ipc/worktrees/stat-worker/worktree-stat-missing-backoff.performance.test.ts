@@ -106,7 +106,8 @@ describe('missing path stat backoff performance contracts', () => {
 
     expect(await queries.run({ type: 'directory', path: worktreesDir }, 1)).toEqual({
       type: 'directory',
-      exists: false
+      exists: false,
+      missing: true
     })
     expect(fsState.stats).toBe(1)
 
@@ -114,7 +115,8 @@ describe('missing path stat backoff performance contracts', () => {
     vi.setSystemTime(1_002_000)
     expect(await queries.run({ type: 'directory', path: worktreesDir }, 2)).toEqual({
       type: 'directory',
-      exists: false
+      exists: false,
+      missing: true
     })
     expect(fsState.stats).toBe(1)
 

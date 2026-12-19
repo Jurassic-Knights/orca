@@ -38,7 +38,18 @@ export async function startGitCommonNarrowWatch(
   let subscribing = false
   let parkedWhileHidden = false
   let usingPollingFallback = false
+  // Repos with no linked worktrees lack a `worktrees/` dir; stay live-covered while primaryWatch and existence polling run.
+  let awaitingMissingWorktreesDir = false
   let nativeSubscriptionGeneration = 0
+  const releaseSubscription = (advanceGeneration: boolean): void => {
+    if (advanceGeneration) {
+      nativeSubscriptionGeneration++
+    }
+    awaitingMissingWorktreesDir = false
+    const current = subscription
+    subscription = null
+    void current?.unsubscribe().catch(() => {})
+  }
   const reconciliation = createGitCommonWatchReconciliation({
     commonDirPath: target.path,
     pollIntervalMs,
@@ -46,12 +57,7 @@ export async function startGitCommonNarrowWatch(
     canStart: () => !disposed && !usingPollingFallback && subscription !== null,
     shouldKeep: () => !disposed && !usingPollingFallback,
     onRootReplacement: () => {
-      nativeSubscriptionGeneration++
-      const current = subscription
-      subscription = null
-      if (current) {
-        void current.unsubscribe().catch(() => {})
-      }
+      releaseSubscription(true)
       armExistencePoll()
     },
     onEvents,
@@ -199,24 +205,18 @@ export async function startGitCommonNarrowWatch(
       bootstrap
     ).catch(() => null)
     if (disposed || result?.type !== 'directory' || !result.exists) {
+      awaitingMissingWorktreesDir = !disposed && result?.type === 'directory' && !!result.missing
       return false
     }
+    awaitingMissingWorktreesDir = false
     const generation = ++nativeSubscriptionGeneration
     let active = true
-    const teardown = (): void => {
+    const teardown = (rearm = false): void => {
       active = false
-      if (generation === nativeSubscriptionGeneration) {
-        nativeSubscriptionGeneration++
+      releaseSubscription(generation === nativeSubscriptionGeneration)
+      if (rearm) {
+        armExistencePoll()
       }
-      const current = subscription
-      subscription = null
-      if (current) {
-        void current.unsubscribe().catch(() => {})
-      }
-    }
-    const teardownAndRearm = (): void => {
-      teardown()
-      armExistencePoll()
     }
     try {
       const sub = await subscribeViaWatcherProcess(
@@ -235,7 +235,7 @@ export async function startGitCommonNarrowWatch(
                 }
               })
             } else {
-              teardownAndRearm()
+              teardown(true)
             }
             return
           }
@@ -245,7 +245,7 @@ export async function startGitCommonNarrowWatch(
             )
             onEvents(events.map((event) => ({ type: event.type, path: event.path })))
             if (rootGone) {
-              teardownAndRearm()
+              teardown(true)
             }
           }
         },
@@ -305,7 +305,8 @@ export async function startGitCommonNarrowWatch(
 
   return {
     syncRepos: () => reconciliation.syncRepoIds(),
-    isNativeLive: () => !disposed && !usingPollingFallback && subscription !== null,
+    isNativeLive: () =>
+      !disposed && !usingPollingFallback && (subscription !== null || awaitingMissingWorktreesDir),
     unsubscribe: async () => {
       disposed = true
       stop.abort()
