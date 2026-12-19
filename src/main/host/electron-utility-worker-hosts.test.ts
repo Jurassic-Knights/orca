@@ -387,7 +387,7 @@ describe('installElectronHeavyWorkerHost worktree catalog folding', () => {
       type: 'directory',
       path: '/nonexistent-orca-item-702-stat-path'
     })
-    expect(result).toEqual({ type: 'directory', exists: false })
+    expect(result).toEqual({ type: 'directory', exists: false, missing: true })
     expect(mocks.children).toHaveLength(0)
     expect(mocks.inProcessWorkers).toHaveLength(0)
   })

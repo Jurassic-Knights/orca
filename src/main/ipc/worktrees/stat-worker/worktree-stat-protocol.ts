@@ -36,7 +36,7 @@ export type WorktreeStatResult =
       sweepSlices?: number
     }
   | { type: 'git-primary'; revision: number; reset: boolean; events: WorktreeBasePollEvent[] }
-  | { type: 'directory'; exists: boolean }
+  | { type: 'directory'; exists: boolean; missing?: boolean }
   | { type: 'folder-markers'; signatures: [index: number, signature: string][] }
 
 export type WorktreeStatRequest = WorktreeStatQuery & { id: number }
